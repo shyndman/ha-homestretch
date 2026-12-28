@@ -1,105 +1,62 @@
 ---
+name: "Tests"
+description: "Test layout, the shared fixtures, warnings as errors, and the test commands"
 applyTo: "tests/**/*.py"
-globs: "tests/**/*.py"
+paths:
+  - "tests/**/*.py"
 ---
 
 # Test Instructions
 
+**Procedure:** `haci-testing`, from the `haci-quality` plugin — load it before writing or repairing a test. The Home
+Assistant rules for a test are in `haci.tests.instructions.md` beside this file; this file adds what is particular to
+this repository's `tests/`.
+
 **Applies to:** `tests/` directory
 
-**Official documentation:** [Home Assistant Testing](https://developers.home-assistant.io/docs/development_testing)
+## Layout
 
-## Test Structure
-
-**Mirror integration structure:**
+`tests/` mirrors `custom_components/<domain>/`, one `test_*.py` per module or feature:
 
 ```text
 tests/
   conftest.py          # Shared fixtures
+  fixtures/            # Recorded payloads, read with load_fixture(name)
   test_init.py         # Integration setup
   test_config_flow.py  # Config flow
   sensor/test_air_quality.py
-  binary_sensor/test_connectivity.py
+  binary_sensor/test_filter.py
+  snapshots/           # Syrupy .ambr files beside the tests they belong to
 ```
 
-**File organization:**
+## Pytest markers
 
-- One test file per module/feature
-- Named `test_*.py`
-- Use fixtures from `conftest.py`
-
-## Pytest Markers
-
-**Categorize tests:**
+`--strict-markers` rejects any other:
 
 - `@pytest.mark.unit` - Fast, isolated (no external dependencies)
 - `@pytest.mark.integration` - With coordinator, time service, etc.
 
 ## Fixtures
 
-**Standard fixtures (define in `conftest.py`):**
+**Defined in `tests/conftest.py`** — use these names, never a per-file variant:
 
-- `hass` - Mock Home Assistant instance
-- `config_entry` - `MockConfigEntry` from `pytest-homeassistant-custom-component`
-- `coordinator` - The project's `DataUpdateCoordinator` instance
-- `mock_api_client` - Mocked API client
+- `config_entry` - `MockConfigEntry`, not yet added to `hass`; parametrize it indirectly to set its options
+- `mock_api` - the mocked data source, patched where the integration imports it; in the template it patches the
+  client's `_api_wrapper`, so the client's own payload handling stays under test
+- `init_integration` - `config_entry` set up with `mock_api` active, returned loaded
 
-**Define fixtures in `conftest.py`:** Use `MockConfigEntry` from `pytest-homeassistant-custom-component`
+A third-party library client is imported twice — by `__init__.py` for setup and by
+`config_flow_handler/validators/credentials.py` for the config flow — so its `mock_api` patches both; the top-level
+`config_flow.py` is only a discovery shim and imports no client.
 
-**Use [Syrupy](https://github.com/tophat/syrupy) for large outputs:**
+## Warnings and deprecations
 
-- Snapshots for: Entity states, registry entries, diagnostics, config flow results
-- Update: `script/test --snapshot-update`, commit `.ambr` files
-- Complement functional tests, don't replace them
-- Pattern: `assert hass.states.get("sensor.x") == snapshot`
-
-## Core Interface Testing
-
-**Rule: Test through core interfaces (`hass.states`, `hass.services`), not integration internals.**
-
-✅ **Correct:** `hass.states.get("sensor.x")`, `await hass.services.async_call(DOMAIN, "action")`
-
-❌ **Wrong:** Direct entity instantiation, accessing entity properties directly
-
-## Registry Testing
-
-**Registry Testing:**
-
-- Device: `dr.async_get(hass).async_get_device_by_identifier((DOMAIN, id), config_entry.entry_id)` - Verify
-  manufacturer, model, identifiers, and ownership by `config_entry_id`
-- Entity: `er.async_get(hass).async_get("sensor.x")` - Verify unique_id, disabled state
-- Lifecycle: Test `async_setup()` → `LOADED`, `async_unload()` → `NOT_LOADED`
-- Multiple entries: When two entries expose the same identifier or connection, verify that each entry owns a separate
-  device and that entry-scoped lookups return the correct one
-- Subentries: Verify that each subentry owns a separate device; never assert or depend on a device shared by subentries
-
-**Never use in new tests:** The deprecated unscoped `async_get_device()` lookup or the plural
-`DeviceEntry.config_entries` / `DeviceEntry.config_entries_subentries` compatibility properties.
-
-## Mocking
-
-**Mocking:**
-
-✅ **Mock:** External APIs, network calls, time-dependent operations
-
-- Use `patch.object()` for success cases, `side_effect` for errors
-- Pattern: `with patch.object(client, "method", return_value=data):`
-
-❌ **Don't mock:** Home Assistant internals, your own integration code
-
-## Entity Testing
-
-**Entity Testing:**
-
-Pattern: Setup entry → `async_block_till_done()` → `hass.states.get("entity_id")` → assert state/attributes
-
-## Config Flow Testing
-
-**Config Flow Testing:**
-
-Pattern: `hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"}, data={...})`
-
-Verify: `result["type"]` (form/create_entry/abort), `result["step_id"]`, `result["errors"]`
+- `filterwarnings = ["error"]` in `pyproject.toml` fails the suite on any Python warning. Its ignores are only for
+  warnings Home Assistant Core raises about a library it pins, each keyed to the exact message with a comment saying
+  where it comes from.
+- The autouse `fail_on_deprecation_report` fixture in `tests/conftest.py` fails a test whose `caplog` holds a
+  deprecation Home Assistant logged for this integration. Fix the cause; never narrow the fixture.
+- `asyncio_mode = "auto"`: async tests need no `@pytest.mark.asyncio`.
 
 ## Test Commands
 
@@ -110,42 +67,10 @@ script/test --cov-html         # Coverage report (htmlcov/index.html)
 script/test tests/sensor/      # Specific directory
 script/test -k test_sensor     # Pattern matching
 script/test -m unit            # Marker filtering
+script/test --picked           # Only the test files changed in the working tree
 script/test --snapshot-update  # Update snapshots
+script/test -x                 # Stop at the first failure — the one to use while iterating
+script/test --cov-report term-missing   # Coverage with the uncovered lines listed in the terminal
 ```
 
-## Rules
-
-**Do:**
-
-- Test success and error cases
-- Mock external dependencies (API, network, time)
-- Use descriptive test names and docstrings
-- Keep tests focused (one assertion concept per test)
-- Use fixtures for setup
-- Test through core interfaces (`hass.states`, `hass.services`)
-- Use snapshots for large outputs (don't replace functional tests)
-- Verify registry entries and config entry lifecycle
-- Use `async_fire_time_changed` instead of `time.sleep()`
-
-**Don't:**
-
-- Make real network requests
-- Test Home Assistant internals
-- Access entity objects directly
-- Create complex test scenarios
-- Skip error condition testing
-- Assume patterns - research when uncertain
-
-## Research Resources
-
-**When uncertain about testing patterns:**
-
-- [Home Assistant Testing Docs](https://developers.home-assistant.io/docs/development_testing) - HA-specific patterns
-- [pytest Documentation](https://docs.pytest.org/) - Fixtures, markers, advanced usage
-- [Home Assistant Core Tests](https://github.com/home-assistant/core/tree/dev/tests/components) - Integration examples
-- Google: `site:developers.home-assistant.io testing [topic]`
-
-**Coverage targets:**
-
-- Coordinator logic, config flow validation, error handling, entity state calculations
-- Check: `script/test --cov-html`
+Never run `pytest` directly — `script/test` activates the venv and collects `script/tests/` beside `tests/`.
